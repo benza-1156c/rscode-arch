@@ -64,8 +64,9 @@ jobs:
         run: |
           docker run --rm -v "$PWD/site:/site" -w /site archlinux/archlinux bash -c '
             repo-add rscode.db.tar.gz rscode-*.pkg.tar.zst
-            cp -L rscode.db.tar.gz rscode.db
-            cp -L rscode.files.tar.gz rscode.files
+            rm -f rscode.db rscode.files
+            cp rscode.db.tar.gz rscode.db
+            cp rscode.files.tar.gz rscode.files
           '
           ls -lh site
 
