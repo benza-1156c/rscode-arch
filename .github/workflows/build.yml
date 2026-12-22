@@ -1,0 +1,92 @@
+name: Build RSCode Arch repo
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Rebuild even if already latest'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check latest upstream release
+        id: check
+        run: |
+          latest=$(curl -fsSL https://api.github.com/repos/rokartur/rscode/releases/latest | jq -r .tag_name | sed 's/^v//')
+          current=$(cat version.txt 2>/dev/null | tr -d '[:space:]' || true)
+          build=true
+          if [ "$latest" = "$current" ] && [ "${{ inputs.force || false }}" != "true" ]; then
+            build=false
+          fi
+          echo "latest=$latest current=${current:-none} build=$build"
+          echo "latest=$latest" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+
+      - name: Download latest .pacman package
+        if: steps.check.outputs.build == 'true'
+        env:
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          asset="RSCode-${LATEST}-linux-x64.pacman"
+          mkdir -p site
+          curl -fL -o site/pkg.pacman "https://github.com/rokartur/rscode/releases/download/v${LATEST}/${asset}"
+          expected=$(curl -fsSL "https://api.github.com/repos/rokartur/rscode/releases/tags/v${LATEST}" \
+            | jq -r --arg n "$asset" '.assets[] | select(.name == $n) | .digest' | sed 's/^sha256://')
+          actual=$(sha256sum site/pkg.pacman | cut -d' ' -f1)
+          [ "$actual" = "$expected" ] || { echo "sha256 mismatch: $actual != $expected"; exit 1; }
+          echo "sha256 verified"
+          pkgver=$(tar -I zstd -xOf site/pkg.pacman .PKGINFO | sed -n 's/^pkgver = //p')
+          arch=$(tar -I zstd -xOf site/pkg.pacman .PKGINFO | sed -n 's/^arch = //p')
+          mv site/pkg.pacman "site/rscode-${pkgver}-${arch}.pkg.tar.zst"
+          ls -lh site
+
+      - name: Build repo database
+        if: steps.check.outputs.build == 'true'
+        run: |
+          docker run --rm -v "$PWD/site:/site" -w /site archlinux/archlinux bash -c '
+            repo-add rscode.db.tar.gz rscode-*.pkg.tar.zst
+            cp -L rscode.db.tar.gz rscode.db
+            cp -L rscode.files.tar.gz rscode.files
+          '
+          ls -lh site
+
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.check.outputs.build == 'true'
+        with:
+          path: site
+
+      - name: Deploy to GitHub Pages
+        if: steps.check.outputs.build == 'true'
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Record built version
+        if: steps.check.outputs.build == 'true'
+        env:
+          LATEST: ${{ steps.check.outputs.latest }}
+        run: |
+          printf '%s' "$LATEST" > version.txt
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add version.txt
+          git commit -m "rscode ${LATEST}"
+          git push
